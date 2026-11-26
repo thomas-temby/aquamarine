@@ -91,6 +91,7 @@ namespace Aquamarine {
             uint16_t                                       contentType    = DRM_MODE_CONTENT_TYPE_GRAPHICS;
             eOutputColorRange                              colorRange     = AQ_OUTPUT_COLOR_RANGE_AUTO;
             uint8_t                                        maxBpc         = 0; // max link bits per component. 0 = unset (use the highest the connector allows)
+            bool                                           directScanout  = false;
         };
 
         class CSnapshot {
@@ -131,7 +132,8 @@ namespace Aquamarine {
         void                  setCustomMode(Hyprutils::Memory::CSharedPointer<SOutputMode> mode);
         void                  setFormat(uint32_t drmFormat);
         void                  setBuffer(Hyprutils::Memory::CSharedPointer<IBuffer> buffer);
-        void                  setExplicitInFence(int32_t fenceFD); // -1 removes
+        void                  setScanoutBuffer(Hyprutils::Memory::CSharedPointer<IBuffer> buffer); // Reject instead of copying; the consumer must handle fallback.
+        void                  setExplicitInFence(int32_t fenceFD);                                 // -1 removes
         void                  enableExplicitOutFenceForNextCommit();
         void                  resetExplicitFences();
         void                  setCTM(const Hyprutils::Math::Mat3x3& ctm);
@@ -139,7 +141,7 @@ namespace Aquamarine {
         void                  setHDRMetadata(const hdr_output_metadata& metadata);
         void                  setContentType(const uint16_t drmContentType);
         void                  setColorRange(eOutputColorRange range);
-        void                  setMaxBpc(uint8_t maxBpc); 
+        void                  setMaxBpc(uint8_t maxBpc);
 
       private:
         SInternalState           internalState;

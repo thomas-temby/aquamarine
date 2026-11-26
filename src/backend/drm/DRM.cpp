@@ -2397,7 +2397,7 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
     data.cursorVisible = cursorVisible;
 
     SP<CDRMFB> drmFB;
-    if (backend->shouldBlit()) {
+    if (backend->shouldBlit() && !STATE.directScanout) {
         if (!backend->rendererState.renderer) {
             backend->log(AQ_LOG_DEBUG, "drm: No renderer attached to backend when required for asynchronous blitting, initializing");
             if (!backend->initMgpu() || !backend->rendererState.renderer || !backend->rendererState.allocator) {
@@ -2580,7 +2580,8 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
         return false;
     }
 
-    if ((COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_BUFFER) && STATE.buffer->attachments.has<CDRMBufferUnimportable>() &&
+    const auto UNIMPORTABLE = STATE.buffer ? STATE.buffer->attachments.get<CDRMBufferUnimportable>() : nullptr;
+    if ((COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_BUFFER) && UNIMPORTABLE && std::ranges::contains(UNIMPORTABLE->backends, backend) &&
         backend->driver != AQ_BACKEND_GPU_DRIVER_EVDI) {
         TRACE(backend->backend->log(AQ_LOG_TRACE, "drm: Cannot commit a KMS-unimportable buffer."));
         return false;
@@ -2595,6 +2596,9 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
     const auto MODE = STATE.mode ? STATE.mode : STATE.customMode;
 
     if (!MODE) // modeless commits are invalid
+        return false;
+
+    if (STATE.directScanout && (!STATE.buffer || !STATE.buffer->dmabuf().success || STATE.buffer->size != MODE->pixelSize))
         return false;
 
     uint32_t flags = 0;
@@ -2628,7 +2632,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
     }
 
     // we can't go further without a blit
-    if (backend->primary && onlyTest)
+    if (backend->primary && onlyTest && !STATE.directScanout)
         return true;
 
     SDRMConnectorCommitData data;
@@ -2639,7 +2643,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
 
     // A commit that carries no new buffer has nothing to blit: STATE.buffer is the one we already copied
     SP<CDRMFB> blittedFB;
-    if (backend->shouldBlit() && !(COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_BUFFER)) {
+    if (backend->shouldBlit() && !STATE.directScanout && !(COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_BUFFER)) {
         const auto& LAST = connector->crtc->primary->back ? connector->crtc->primary->back : connector->crtc->primary->front;
         if (LAST && !LAST->dead)
             blittedFB = LAST;
@@ -2679,7 +2683,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
 
         if (blittedFB)
             drmFB = blittedFB;
-        else if (backend->shouldBlit()) {
+        else if (backend->shouldBlit() && !STATE.directScanout) {
             if (!backend->rendererState.renderer) {
                 backend->backend->log(AQ_LOG_DEBUG, "drm: No renderer attached to backend when required for blitting, initializing");
                 if (!backend->initMgpu() || !backend->rendererState.renderer || !backend->rendererState.allocator) {
@@ -2716,13 +2720,12 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
         } else {
             const bool EVDI = backend->driver == AQ_BACKEND_GPU_DRIVER_EVDI;
 
-            if (!(EVDI && backend->cpuCopyFallback))
+            if (STATE.directScanout || !(EVDI && backend->cpuCopyFallback))
                 drmFB = CDRMFB::create(STATE.buffer, backend, nullptr); // will return attachment if present
 
-            if (!drmFB && EVDI && backend->dumbAllocator) {
+            if (!drmFB && !STATE.directScanout && EVDI && backend->dumbAllocator) {
                 if (!backend->cpuCopyFallback) {
-                    backend->backend->log(AQ_LOG_DEBUG,
-                                          std::format("drm: direct KMS import of primary buffer failed on {}, switching to dumb-buffer CPU copy", backend->gpuName));
+                    backend->backend->log(AQ_LOG_DEBUG, std::format("drm: direct KMS import of primary buffer failed on {}, switching to dumb-buffer CPU copy", backend->gpuName));
                     backend->cpuCopyFallback = true;
                 }
 
@@ -2818,7 +2821,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
     // making larger modes unreachable.
     // If the consumer already reconfigured the swapchain to the new size, attach a fresh buffer from it.
     bool acquiredModesetBuffer = false;
-    if (data.modeset && data.mainFB && swapchain && data.mainFB->buffer->size != MODE->pixelSize && swapchain->currentOptions().size == MODE->pixelSize) {
+    if (!STATE.directScanout && data.modeset && data.mainFB && swapchain && data.mainFB->buffer->size != MODE->pixelSize && swapchain->currentOptions().size == MODE->pixelSize) {
         if (auto newBuf = swapchain->next(nullptr); newBuf) {
             if (auto newFB = CDRMFB::create(newBuf, backend, nullptr); newFB && !newFB->dead) {
                 data.mainFB           = newFB;
@@ -2841,7 +2844,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
     if (acquiredModesetBuffer && (onlyTest || !ok))
         swapchain->rollback();
 
-    if (!ok && !data.modeset && !connector->commitTainted) {
+    if (!ok && !data.modeset && !connector->commitTainted && !STATE.directScanout) {
         // attempt to re-modeset, however, flip a tainted flag if the modesetting fails
         // to avoid doing this over and over.
         data.modeset  = true;
@@ -3147,8 +3150,11 @@ Aquamarine::IOutput::SCommitSubmission Aquamarine::CDRMOutput::commitAsync(const
         return {.error = ENOTSUP};
     if (!STATE.buffer || !STATE.enabled || STATE.drmFormat == DRM_FORMAT_INVALID)
         return {.error = EINVAL};
-    if (STATE.buffer->attachments.has<CDRMBufferUnimportable>())
+    if (const auto failed = STATE.buffer->attachments.get<CDRMBufferUnimportable>(); failed && std::ranges::contains(failed->backends, backend))
         return {.error = backend->driver == AQ_BACKEND_GPU_DRIVER_EVDI ? ENOTSUP : EINVAL};
+    const auto MODE = STATE.mode ? STATE.mode : STATE.customMode;
+    if (STATE.directScanout && (!STATE.buffer->dmabuf().success || !MODE || STATE.buffer->size != MODE->pixelSize))
+        return {.error = EINVAL};
     if (STATE.adaptiveSync && !(CAPABILITIES & AQ_OUTPUT_COMMIT_CAPABILITY_VRR))
         return {.error = ENOTSUP};
     if (STATE.presentationMode == AQ_OUTPUT_PRESENTATION_IMMEDIATE && !(CAPABILITIES & AQ_OUTPUT_COMMIT_CAPABILITY_TEARING))
@@ -3326,8 +3332,13 @@ SP<CDRMFB> Aquamarine::CDRMFB::create(SP<IBuffer> buffer_, Hyprutils::Memory::CW
         *isNew = true;
 
     if (auto at = buffer_->attachments.get<CDRMBufferAttachment>()) {
-        fb = at->fb;
-        TRACE(backend_->log(AQ_LOG_TRACE, std::format("drm: CDRMFB: buffer has drmfb attachment with fb {:x}", (uintptr_t)fb.get())));
+        std::erase_if(at->fbs, [](const auto& entry) { return entry->dead || entry->backend.expired(); });
+        for (const auto& entry : at->fbs) {
+            if (entry->backend != backend_)
+                continue;
+            fb = entry;
+            break;
+        }
     }
 
     if (fb) {
@@ -3341,7 +3352,10 @@ SP<CDRMFB> Aquamarine::CDRMFB::create(SP<IBuffer> buffer_, Hyprutils::Memory::CW
     if (!fb->id)
         return nullptr;
 
-    buffer_->attachments.add(makeShared<CDRMBufferAttachment>(fb));
+    if (auto at = buffer_->attachments.get<CDRMBufferAttachment>())
+        at->fbs.emplace_back(fb);
+    else
+        buffer_->attachments.add(makeShared<CDRMBufferAttachment>(fb));
 
     return fb;
 }
@@ -3357,7 +3371,7 @@ void Aquamarine::CDRMFB::import() {
         return;
     }
 
-    if (buffer->attachments.has<CDRMBufferUnimportable>()) {
+    if (const auto failed = buffer->attachments.get<CDRMBufferUnimportable>(); failed && std::ranges::contains(failed->backends, backend)) {
         backend->backend->log(AQ_LOG_ERROR, "drm: Buffer submitted is unimportable");
         return;
     }
@@ -3378,7 +3392,11 @@ void Aquamarine::CDRMFB::import() {
 
     if (!id) {
         backend->backend->log(AQ_LOG_ERROR, "drm: Failed to submit a buffer to KMS");
-        buffer->attachments.add(makeShared<CDRMBufferUnimportable>());
+        if (auto failed = buffer->attachments.get<CDRMBufferUnimportable>()) {
+            std::erase_if(failed->backends, [](const auto& entry) { return entry.expired(); });
+            failed->backends.emplace_back(backend);
+        } else
+            buffer->attachments.add(makeShared<CDRMBufferUnimportable>(backend));
         drop();
         return;
     }
@@ -3414,6 +3432,11 @@ void Aquamarine::CDRMFB::closeHandles() {
 
     handlesClosed = true;
 
+    if (!backend) {
+        boHandles = {0, 0, 0, 0};
+        return;
+    }
+
     std::vector<uint32_t> closed;
 
     for (size_t i = 0; i < 4; ++i) {
@@ -3445,7 +3468,7 @@ void Aquamarine::CDRMFB::drop() {
 
     closeHandles();
 
-    if (!id)
+    if (!id || !backend)
         return;
 
     TRACE(backend->backend->log(AQ_LOG_TRACE, std::format("drm: dropping buffer {}", id)));
@@ -3546,7 +3569,11 @@ void Aquamarine::SDRMConnectorCommitData::calculateMode(Hyprutils::Memory::CShar
                                               modeInfo.flags)));
 }
 
-Aquamarine::CDRMBufferAttachment::CDRMBufferAttachment(SP<CDRMFB> fb_) : fb(fb_) {
+Aquamarine::CDRMBufferAttachment::CDRMBufferAttachment(SP<CDRMFB> fb_) : fbs{fb_} {
+    ;
+}
+
+Aquamarine::CDRMBufferUnimportable::CDRMBufferUnimportable(Hyprutils::Memory::CWeakPointer<CDRMBackend> backend_) : backends{backend_} {
     ;
 }
 

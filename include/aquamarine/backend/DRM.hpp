@@ -35,17 +35,17 @@ namespace Aquamarine {
             ;
         }
 
-        Hyprutils::Memory::CSharedPointer<CDRMFB> fb;
+        std::vector<Hyprutils::Memory::CSharedPointer<CDRMFB>> fbs;
     };
 
     class CDRMBufferUnimportable : public IAttachment {
       public:
-        CDRMBufferUnimportable() {
-            ;
-        }
+        CDRMBufferUnimportable(Hyprutils::Memory::CWeakPointer<CDRMBackend> backend_);
         virtual ~CDRMBufferUnimportable() {
             ;
         }
+
+        std::vector<Hyprutils::Memory::CWeakPointer<CDRMBackend>> backends;
     };
 
     class CDRMLease {
@@ -548,7 +548,7 @@ namespace Aquamarine {
         std::chrono::microseconds                                     commitLeadTime = std::chrono::microseconds{2000};
 
         Hyprutils::Memory::CSharedPointer<CDRMDumbAllocator>          dumbAllocator;
-        bool                                                          cpuCopyFallback  = false;
+        bool                                                          cpuCopyFallback = false;
 
         bool                                                          atomic = false;
 

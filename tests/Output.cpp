@@ -122,6 +122,29 @@ int main() {
     retryState.rearm(STALE_RETRY_SNAPSHOT);
     EXPECT(retryState.state().drmFormat, DRM_FORMAT_ARGB8888);
 
+    COutputState scanoutState;
+    const auto   CLIENT_BUFFER     = makeShared<CTestBuffer>();
+    const auto   COMPOSITED_BUFFER = makeShared<CTestBuffer>();
+    scanoutState.setScanoutBuffer(CLIENT_BUFFER);
+    const auto SCANOUT_SNAPSHOT = scanoutState.snapshot();
+    scanoutState.setBuffer(COMPOSITED_BUFFER);
+    scanoutState.consume(SCANOUT_SNAPSHOT);
+    scanoutState.rearm(SCANOUT_SNAPSHOT);
+    EXPECT(SCANOUT_SNAPSHOT.state().buffer == CLIENT_BUFFER, true);
+    EXPECT(SCANOUT_SNAPSHOT.state().directScanout, true);
+    EXPECT(scanoutState.state().buffer == COMPOSITED_BUFFER, true);
+    EXPECT(scanoutState.state().directScanout, false);
+    EXPECT(!!(scanoutState.state().committed & COutputState::AQ_OUTPUT_STATE_BUFFER), true);
+
+    scanoutState.setScanoutBuffer(CLIENT_BUFFER);
+    const auto RETRY_SCANOUT = scanoutState.snapshot();
+    scanoutState.consume(RETRY_SCANOUT);
+    scanoutState.rearm(RETRY_SCANOUT);
+    EXPECT(scanoutState.state().directScanout, true);
+    EXPECT(!!(scanoutState.state().committed & COutputState::AQ_OUTPUT_STATE_BUFFER), true);
+    scanoutState.setScanoutBuffer(nullptr);
+    EXPECT(scanoutState.state().directScanout, false);
+
     outputState.setFormat(DRM_FORMAT_XRGB8888);
     outputState.setAdaptiveSync(true);
     const auto PARTIAL_SNAPSHOT = outputState.snapshot();

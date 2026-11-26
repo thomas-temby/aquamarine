@@ -152,7 +152,8 @@ void Aquamarine::COutputState::rearm(const CSnapshot& snapshot) {
 }
 
 bool Aquamarine::COutputState::needsReconfig() const {
-    return internalState.committed & (AQ_OUTPUT_STATE_ENABLED | AQ_OUTPUT_STATE_FORMAT | AQ_OUTPUT_STATE_MODE | AQ_OUTPUT_STATE_HDR | AQ_OUTPUT_STATE_WCG | AQ_OUTPUT_STATE_MAX_BPC);
+    return internalState.committed &
+        (AQ_OUTPUT_STATE_ENABLED | AQ_OUTPUT_STATE_FORMAT | AQ_OUTPUT_STATE_MODE | AQ_OUTPUT_STATE_HDR | AQ_OUTPUT_STATE_WCG | AQ_OUTPUT_STATE_MAX_BPC);
 }
 
 void Aquamarine::COutputState::addDamage(const Hyprutils::Math::CRegion& region) {
@@ -208,7 +209,14 @@ void Aquamarine::COutputState::setFormat(uint32_t drmFormat) {
 }
 
 void Aquamarine::COutputState::setBuffer(Hyprutils::Memory::CSharedPointer<IBuffer> buffer) {
-    internalState.buffer = buffer;
+    internalState.buffer        = buffer;
+    internalState.directScanout = false;
+    markCommitted(AQ_OUTPUT_STATE_BUFFER);
+}
+
+void Aquamarine::COutputState::setScanoutBuffer(Hyprutils::Memory::CSharedPointer<IBuffer> buffer) {
+    internalState.buffer        = buffer;
+    internalState.directScanout = !!buffer;
     markCommitted(AQ_OUTPUT_STATE_BUFFER);
 }
 
